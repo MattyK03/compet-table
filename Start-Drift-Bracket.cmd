@@ -76,5 +76,5 @@ exit /b 0
 echo.
 echo Drift Bracket could not start. See the error above.
 popd
-pause
+if not defined CI pause
 exit /b 1

@@ -7,18 +7,13 @@ permissions:
   contents: read
 
 jobs:
-  windows:
+  launcher:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          package-manager-cache: false
-
       - name: Test the one-click launcher without Node.js on PATH
         shell: pwsh
         run: |
@@ -27,19 +22,18 @@ jobs:
           $originalPath = $env:PATH
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
           $env:BROWSER = 'none'
-          $launcher = Start-Process $env:ComSpec -ArgumentList '/d', '/c', 'Start-Drift-Bracket.cmd' -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          $launcher = Start-Process $env:ComSpec -ArgumentList '/d', '/c', 'Start-Drift-Bracket.cmd' -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
           $env:PATH = $originalPath
           try {
             $ready = $false
-            for ($attempt = 0; $attempt -lt 180; $attempt++) {
+            $deadline = (Get-Date).AddSeconds(150)
+            while ((Get-Date) -lt $deadline) {
               if ($launcher.HasExited) { break }
-              try {
-                $response = Invoke-WebRequest 'http://127.0.0.1:4173/' -TimeoutSec 2
-                if ($response.Content -match '<title>Drift Bracket') {
-                  $ready = $true
-                  break
-                }
-              } catch {}
+              $response = curl.exe --silent --fail --max-time 1 http://127.0.0.1:4173/
+              if (($response -join "`n") -match '<title>Drift Bracket') {
+                $ready = $true
+                break
+              }
               Start-Sleep -Seconds 1
             }
             if (!$ready) { throw 'The Windows launcher did not serve Drift Bracket.' }
@@ -48,6 +42,21 @@ jobs:
             Get-Content $stdout, $stderr
           }
 
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
       - name: Package the portable Electron executable
         run: npm run desktop:win
 
@@ -55,7 +64,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = Resolve-Path 'release/Drift-Bracket-Windows-x64.exe'
-          $desktop = Start-Process $exe -ArgumentList '--remote-debugging-port=9333' -PassThru
+          $desktop = Start-Process $exe.Path -ArgumentList '--remote-debugging-port=9333' -PassThru
           try {
             $ready = $false
             for ($attempt = 0; $attempt -lt 60; $attempt++) {
