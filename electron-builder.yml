@@ -1,0 +1,11 @@
+appId: com.mattyk03.driftbracket
+productName: Drift Bracket
+directories:
+  output: release
+files:
+  - dist/**
+  - dist-electron/**
+  - "!node_modules/**"
+win:
+  target: portable
+  artifactName: Drift-Bracket-Windows-${arch}.${ext}
