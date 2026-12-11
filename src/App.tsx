@@ -1,16 +1,28 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   ArrowDownToLine, ArrowUpRight, Check, ChevronDown, Clipboard, CornerDownRight,
   Flag, GitFork, Info, ListOrdered, MousePointer2, Swords, Trophy,
 } from 'lucide-react';
 import { toCanvas } from 'html-to-image';
-import { bracketColumns, buildBracket, example, formats, pairsToText, parseQualification, roundName, seedBracket } from './bracket.js';
-import { loadTournament, saveTournament } from './tournamentStorage.js';
+import {
+  bracketColumns, buildBracket, example, formats, isFormat, loserOf, pairsToText,
+  parseQualification, roundName, seedBracket, type BracketMatch, type Direction,
+  type Format, type Pilot,
+} from './bracket';
+import { loadTournament, saveTournament, type Tournament } from './tournamentStorage';
 
 const rulesUrl = 'https://rdsgp.com/docs/%D0%A0%D0%95%D0%93%D0%9B%D0%90%D0%9C%D0%95%D0%9D%D0%A2%20RDS%20GP%202024_18.06.24.pdf#page=31';
-const numberLabel = (number) => String(number).padStart(2, '0');
+const numberLabel = (number: number) => String(number).padStart(2, '0');
 
-async function renderPng(chart) {
+type DownloadScope = { urls: Map<string, number>; rendering: boolean };
+type MatchProps = {
+  match: BracketMatch;
+  onPick: (match: BracketMatch, pilot: Pilot) => void;
+  final?: boolean;
+  bronze?: boolean;
+};
+
+async function renderPng(chart: HTMLDivElement): Promise<Blob | null> {
   const canvas = await toCanvas(chart, { pixelRatio: 2, backgroundColor: '#17141f' });
   try {
     return await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
@@ -20,13 +32,13 @@ async function renderPng(chart) {
   }
 }
 
-function releaseDownload(urls, url) {
+function releaseDownload(urls: Map<string, number>, url: string) {
   window.clearTimeout(urls.get(url));
   urls.delete(url);
   URL.revokeObjectURL(url);
 }
 
-function Match({ match, onPick, final = false, bronze = false }) {
+function Match({ match, onPick, final = false, bronze = false }: MatchProps) {
   const ready = match.participants.every(Boolean);
   return (
     <div className={`match ${final ? 'match-final' : ''}`}>
@@ -45,7 +57,7 @@ function Match({ match, onPick, final = false, bronze = false }) {
               disabled={!ready}
               aria-pressed={Boolean(winner)}
               aria-label={pilot && ready ? `Заезд ${match.number}. Победитель: ${pilot.name}` : undefined}
-              onClick={() => onPick(match, pilot)}
+              onClick={pilot ? () => onPick(match, pilot) : undefined}
               title={pilot?.name}
             >
               <span className="pilot-seed">{pilot ? numberLabel(pilot.seed) : '–'}</span>
@@ -62,9 +74,9 @@ function Match({ match, onPick, final = false, bronze = false }) {
   );
 }
 
-function Podium({ final, bronze }) {
+function Podium({ final, bronze }: { final: BracketMatch; bronze?: BracketMatch }) {
   const champion = final.winner;
-  const runnerUp = champion && final.participants.find((pilot) => pilot !== champion);
+  const runnerUp = loserOf(final);
   const places = bronze ? [champion, runnerUp, bronze.winner] : [champion, runnerUp];
 
   return (
@@ -87,7 +99,7 @@ function Podium({ final, bronze }) {
   );
 }
 
-function Connectors({ matches, height, direction }) {
+function Connectors({ matches, height, direction }: { matches: BracketMatch[]; height: number; direction: Direction }) {
   const step = height / matches.length;
   const paths = matches.map((match, index) => {
     const start = step * (index + 0.5);
@@ -103,7 +115,7 @@ function Connectors({ matches, height, direction }) {
 }
 
 function App() {
-  const [tournament, setTournament] = useState(() => {
+  const [tournament, setTournament] = useState<Tournament>(() => {
     const saved = loadTournament();
     if (saved) return saved;
 
@@ -123,17 +135,22 @@ function App() {
   const [exporting, setExporting] = useState(false);
   const [exportMessage, setExportMessage] = useState('');
   const [copyMessage, setCopyMessage] = useState('');
-  const chartRef = useRef(null);
-  const pairTextRef = useRef(null);
+  const chartRef = useRef<HTMLDivElement>(null);
+  const pairTextRef = useRef<HTMLTextAreaElement>(null);
   const lastStorageAttempt = useRef(tournament);
-  const downloadScope = useRef(null);
+  const downloadScope = useRef<DownloadScope>(null);
   const { rounds, bronze, final } = buildBracket(pilots, picks);
   const size = pilots.length;
   const mirrored = size >= 16;
   const columns = bracketColumns(rounds, mirrored);
   const height = Math.max(256, columns[0].matches.length * 102);
-  const stageSize = (index) => size / 2 ** index;
-  const pairText = pairsToText(activeRound === 'bronze' ? [bronze] : rounds[Number(activeRound)]);
+  const chartStyle: CSSProperties & { '--columns': number; '--track-height': string } = {
+    '--columns': columns.length,
+    '--track-height': `${height}px`,
+  };
+  const stageSize = (index: number) => size / 2 ** index;
+  const selectedMatches = activeRound === 'bronze' && bronze ? [bronze] : rounds[Number(activeRound)] ?? [];
+  const pairText = pairsToText(selectedMatches);
   const completed = rounds.flat().filter((match) => match.winner).length;
   const inputCount = input.split(/\r?\n/).filter((line) => line.trim()).length;
 
@@ -150,7 +167,7 @@ function App() {
   }, [tournament]);
 
   useLayoutEffect(() => {
-    const scope = { urls: new Map(), rendering: false };
+    const scope: DownloadScope = { urls: new Map(), rendering: false };
     downloadScope.current = scope;
 
     return () => {
@@ -159,7 +176,7 @@ function App() {
     };
   }, []);
 
-  function generate(text, selectedFormat) {
+  function generate(text: string, selectedFormat: Format) {
     try {
       const ranking = parseQualification(text);
       setTournament({
@@ -173,17 +190,20 @@ function App() {
       setExportMessage('');
       setCopyMessage('');
     } catch (problem) {
-      setError(problem.message);
+      setError(problem instanceof Error ? problem.message : 'Не удалось сформировать сетку.');
     }
   }
 
-  function pickWinner(match, pilot) {
+  function pickWinner(match: BracketMatch, pilot: Pilot) {
+    const [first, second] = match.participants;
+    if (!first || !second) return;
+
     setTournament((previous) => {
       const updated = { ...previous.picks };
       if (match.winner === pilot) delete updated[match.id];
       else {
         updated[match.id] = {
-          lineup: match.participants.map(({ seed }) => seed),
+          lineup: [first.seed, second.seed],
           winner: pilot.seed,
         };
       }
@@ -204,17 +224,18 @@ function App() {
     scope.rendering = true;
     setExporting(true);
     setExportMessage('');
-    let url;
+    let url: string | undefined;
     try {
       const blob = await renderPng(chart);
       if (downloadScope.current !== scope) return;
       if (!blob) throw new Error('Empty image');
 
       const link = document.createElement('a');
-      url = URL.createObjectURL(blob);
+      const objectUrl = URL.createObjectURL(blob);
+      url = objectUrl;
       // Keep the URL valid while the browser starts saving the file.
-      scope.urls.set(url, window.setTimeout(() => releaseDownload(scope.urls, url), 10_000));
-      link.href = url;
+      scope.urls.set(objectUrl, window.setTimeout(() => releaseDownload(scope.urls, objectUrl), 10_000));
+      link.href = objectUrl;
       link.download = `drift-bracket-top-${size}.png`;
       link.click();
     } catch {
@@ -287,6 +308,7 @@ function App() {
                   <div className="select-wrap">
                     <select id="format" value={format} onChange={(event) => {
                       const value = event.target.value;
+                      if (!isFormat(value)) return;
                       setTournament((previous) => ({ ...previous, format: value }));
                       setError('');
                     }}>
@@ -324,7 +346,7 @@ function App() {
               </div>
               {exportMessage && <p className="export-error error" role="alert">{exportMessage}</p>}
               <div className="chart-scroll" tabIndex={0} aria-label="Сетка с горизонтальной прокруткой">
-                <div className={`chart ${mirrored ? 'chart-mirrored' : ''}`} ref={chartRef} style={{ '--columns': columns.length, '--track-height': `${height}px` }}>
+                <div className={`chart ${mirrored ? 'chart-mirrored' : ''}`} ref={chartRef} style={chartStyle}>
                   {columns.map(({ matches, round, direction }) => {
                     const last = direction === null;
                     return (
